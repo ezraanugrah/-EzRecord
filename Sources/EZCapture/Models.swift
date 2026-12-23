@@ -108,20 +108,21 @@ struct CaptureOptions {
 }
 
 enum OutputSizing {
-    /// Pixel size for the video: the source size, shrunk to fit the chosen resolution and the codec's limits.
+    /// Pixel size for the video. "Original" keeps the screen's own pixels; any other choice scales the
+    /// picture (up or down, same shape) until it fills that size, e.g. 4K = long side 3840 or short side 2160.
+    /// The codec's own limits always apply.
     static func pixelSize(points: CGSize, scale: CGFloat, resolution: ResolutionOption, codec: VideoCodec) -> CGSize {
         var width = max(points.width * scale, 2)
         var height = max(points.height * scale, 2)
-        var limits: [(long: CGFloat, short: CGFloat)] = []
-        if let box = resolution.box { limits.append(box) }
-        limits.append(codec == .h264 ? (4096, 2304) : (8192, 4320))
-        for limit in limits {
-            let long = max(width, height)
-            let short = min(width, height)
-            let factor = min(1, limit.long / long, limit.short / short)
+        if let box = resolution.box {
+            let factor = min(box.long / max(width, height), box.short / min(width, height))
             width *= factor
             height *= factor
         }
+        let limit: (long: CGFloat, short: CGFloat) = codec == .h264 ? (4096, 2304) : (8192, 4320)
+        let factor = min(1, limit.long / max(width, height), limit.short / min(width, height))
+        width *= factor
+        height *= factor
         return CGSize(width: even(width), height: even(height))
     }
 

@@ -47,7 +47,11 @@ audio_level() {
 }
 
 record full 3 --target full
+record full-4k 3 --target full --resolution uhd2160
 record area 3 --target area --area 120,140,800,450
+record area-4k 3 --target area --area 120,140,800,450 --resolution uhd2160
+record area-1080p 3 --target area --area 120,140,400,300 --resolution fhd1080
+record half-4k 3 --target area --area 0,25,720,860 --resolution uhd2160
 record window 3 --target window
 
 # System audio: play a short sound while recording.

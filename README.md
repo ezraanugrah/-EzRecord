@@ -10,7 +10,8 @@ Aplikasi Mac untuk merekam layar. Ada tiga cara merekam: seluruh layar (**Full S
 - **Selected Area**: layar meredup, lalu kamu menyeret kotak area yang mau direkam. Kotak bisa digeser. Tekan **Start Recording** atau Enter untuk mulai, Esc untuk batal. Selama merekam, area diberi garis putus-putus ungu.
 - **Window**: memilih satu jendela dari daftar yang ada gambar kecilnya. Jendela tetap terekam walaupun tertutup jendela lain.
 - **System audio** dan **Microphone**: kalau keduanya nyala, suaranya digabung jadi satu jalur supaya terdengar di semua pemutar video.
-- **Resolution**: Original, 4K, 1440p, 1080p, 720p, 480p. **Frame rate**: 15, 24, 30, 60 FPS.
+- **Resolution**: *Original* memakai piksel asli layar. 4K, 1440p, 1080p, 720p, dan 480p memperbesar atau memperkecil video ke ukuran itu dengan bentuk tetap sama. Contoh: separuh layar dengan pilihan 4K menjadi 2160×2534. **Frame rate**: 15, 24, 30, 60 FPS.
+- **Kualitas**: video H.264 High (atau HEVC) dengan bitrate tinggi, sekitar 0,14 bit per piksel per frame (minimal 8 Mbps; separuh layar 4K sekitar 22 Mbps). Hasilnya tulisan tetap tajam.
 - **Save to**: Desktop, Documents, Downloads, Movies, atau folder lain lewat *Choose Folder…*.
 - Selama merekam, tombol berubah jadi **Stop Recording** dan menu bar menampilkan ● dengan waktu rekaman. Dari menu itu rekaman bisa dihentikan.
 - **Settings** (ikon roda gigi): tampilkan kursor, sorot klik mouse, hitung mundur 3/5/10 detik, format MP4/MOV, codec H.264/HEVC, buka Finder setelah selesai, sembunyikan EZ Capture saat merekam, dan pilihan layar untuk Full Screen.
@@ -60,7 +61,7 @@ Skrip ini memeriksa dua hal:
 | `Sources/EZCapture/ContentView.swift` | Jendela utama sesuai desain |
 | `Sources/EZCapture/Components.swift` | Kartu, sakelar ungu, dropdown, tombol rekam |
 | `Sources/EZCapture/RecorderController.swift` | Alur rekam: pilih target, hitung mundur, mulai, simpan |
-| `Sources/EZCapture/ScreenRecorder.swift` | ScreenCaptureKit + `SCRecordingOutput`, penggabung jalur suara |
+| `Sources/EZCapture/ScreenRecorder.swift` | ScreenCaptureKit + `AVAssetWriter` (bitrate tinggi), penggabung jalur suara |
 | `Sources/EZCapture/Overlays.swift` | Pemilih area, garis area, hitung mundur, timer di menu bar |
 | `Sources/EZCapture/WindowPicker.swift` | Daftar jendela dengan gambar kecil |
 | `Sources/EZCapture/SettingsView.swift` | Halaman Settings |

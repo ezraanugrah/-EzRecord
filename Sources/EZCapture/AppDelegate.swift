@@ -178,6 +178,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 area: area,
                 outputFolder: value(after: "--out").map { URL(fileURLWithPath: $0, isDirectory: true) },
                 microphone: args.contains("--mic"),
+                resolution: value(after: "--resolution").flatMap(ResolutionOption.init(rawValue:)) ?? .original,
                 resultPath: value(after: "--result")
             )
         }

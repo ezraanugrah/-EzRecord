@@ -148,7 +148,8 @@ final class RecorderController: ObservableObject {
         let url = try OutputFiles.newURL(in: options.folder, format: options.format)
         Log.debug("starting stream \(config.width)x\(config.height) → \(url.lastPathComponent)")
         try await engine.start(filter: filter, configuration: config, outputURL: url,
-                               fileType: options.format.fileType, codec: options.codec.avCodec)
+                               fileType: options.format.fileType, codec: options.codec,
+                               frameRate: options.frameRate.rawValue)
         Log.debug("recording")
         currentURL = url
         currentOptions = options
@@ -310,7 +311,8 @@ final class RecorderController: ObservableObject {
 
     // MARK: Automated check (used by scripts/selftest.sh, not by the UI)
 
-    func runSelfTest(seconds: Double, target: String, area: CGRect?, outputFolder: URL?, microphone: Bool, resultPath: String?) {
+    func runSelfTest(seconds: Double, target: String, area: CGRect?, outputFolder: URL?, microphone: Bool,
+                     resolution: ResolutionOption?, resultPath: String?) {
         Task {
             var result: [String: Any] = ["target": target]
             do {
@@ -318,6 +320,7 @@ final class RecorderController: ObservableObject {
                 options.revealWhenDone = false
                 options.hideWindowWhileRecording = false
                 options.microphone = microphone
+                if let resolution { options.resolution = resolution }
                 if let outputFolder { options.folder = outputFolder }
                 let screen = NSScreen.main ?? NSScreen.screens[0]
                 let captureTarget: CaptureTarget

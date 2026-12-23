@@ -1,5 +1,6 @@
 import AVFoundation
 import ScreenCaptureKit
+import VideoToolbox
 
 enum RecorderError: LocalizedError {
     case noDisplay
@@ -58,10 +59,15 @@ enum CapturePlanner {
         config.height = Int(pixels.height)
         config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(options.frameRate.rawValue))
         config.queueDepth = 6
+        // Capture from the screen's full pixels (not the smaller "nominal" size) before scaling.
+        config.captureResolution = .best
+        config.colorSpaceName = CGColorSpace.sRGB
         config.showsCursor = options.showCursor
         config.showMouseClicks = options.highlightClicks
         config.capturesAudio = options.systemAudio
-        config.excludesCurrentProcessAudio = true
+        // EZ Capture makes no sound itself. Excluding "this process" also silenced other programs started
+        // from the same place (e.g. a terminal), so nothing is excluded.
+        config.excludesCurrentProcessAudio = false
         config.sampleRate = 48_000
         config.channelCount = 2
         config.captureMicrophone = options.microphone
@@ -69,45 +75,48 @@ enum CapturePlanner {
     }
 }
 
-/// Records one ScreenCaptureKit stream straight to a movie file.
-final class ScreenRecorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
+/// Records one ScreenCaptureKit stream into a movie file with our own encoder settings
+/// (high bitrate, so text and fine detail stay sharp).
+final class ScreenRecorder: NSObject, SCStreamDelegate, SCStreamOutput {
+    /// All samples (screen, system audio, microphone) arrive on this one queue, so the writer is never used from two threads.
+    private let queue = DispatchQueue(label: "ezcapture.capture", qos: .userInitiated)
     private let lock = NSLock()
     private var stream: SCStream?
-    private var recordingOutput: SCRecordingOutput?
-    private var generation = 0
-    private var finishResult: Result<Void, Error>?
-    private var finishWaiter: CheckedContinuation<Void, Error>?
     private var stoppingOnPurpose = false
+    /// Only touched on `queue`.
+    private var writer: MovieWriter?
 
     /// Called on the main queue when capture ends without the user pressing Stop
     /// (the window closed, a screen was unplugged, or macOS stopped the recording).
     var onUnexpectedStop: ((Error) -> Void)?
 
-    func start(filter: SCContentFilter, configuration: SCStreamConfiguration, outputURL: URL, fileType: AVFileType, codec: AVVideoCodecType) async throws {
+    func start(filter: SCContentFilter, configuration: SCStreamConfiguration, outputURL: URL,
+               fileType: AVFileType, codec: VideoCodec, frameRate: Int) async throws {
+        let writer = try MovieWriter(
+            url: outputURL, fileType: fileType, codec: codec,
+            width: configuration.width, height: configuration.height, frameRate: frameRate,
+            systemAudio: configuration.capturesAudio, microphone: configuration.captureMicrophone
+        )
         let stream = SCStream(filter: filter, configuration: configuration, delegate: self)
-        let recordingConfig = SCRecordingOutputConfiguration()
-        recordingConfig.outputURL = outputURL
-        recordingConfig.outputFileType = fileType
-        recordingConfig.videoCodecType = codec
-        let output = SCRecordingOutput(configuration: recordingConfig, delegate: self)
-        try stream.addRecordingOutput(output)
-
+        try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+        if configuration.capturesAudio {
+            try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: queue)
+        }
+        if configuration.captureMicrophone {
+            try stream.addStreamOutput(self, type: .microphone, sampleHandlerQueue: queue)
+        }
+        queue.sync { self.writer = writer }
         lock.withLock {
-            generation += 1
-            finishResult = nil
-            finishWaiter = nil
             stoppingOnPurpose = false
             self.stream = stream
-            self.recordingOutput = output
         }
-
+        Log.debug("encoder: \(configuration.width)x\(configuration.height) \(codec.rawValue) \(writer.videoBitRate / 1_000_000) Mbps")
         do {
             try await stream.startCapture()
         } catch {
-            lock.withLock {
-                self.stream = nil
-                self.recordingOutput = nil
-            }
+            lock.withLock { self.stream = nil }
+            queue.sync { self.writer = nil }
+            writer.cancel()
             throw error
         }
     }
@@ -116,76 +125,54 @@ final class ScreenRecorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegat
     func stop() async throws {
         let stream = lock.withLock { () -> SCStream? in
             stoppingOnPurpose = true
-            defer { self.stream = nil; self.recordingOutput = nil }
+            defer { self.stream = nil }
             return self.stream
         }
-
-        // Stopping the stream finishes the file. (Removing the recording output first
-        // makes ScreenCaptureKit fail the file and never finish stopCapture.)
         if let stream {
-            Log.debug("stopping capture")
-            do { try await stream.stopCapture() } catch { Log.debug("stopCapture failed: \(error)") }
+            do { try await stream.stopCapture() } catch { Log.debug("stopCapture: \(error)") }
         }
-        Log.debug("waiting for file")
-        try await waitForFinish(timeout: 20)
-        Log.debug("file finished")
+        try await finishWriter()
     }
 
-    /// After an unexpected stop: wait for the file that was already being written.
+    /// After an unexpected stop: close the file that was already being written.
     func finishAfterUnexpectedStop() async throws {
-        let stream = lock.withLock { () -> SCStream? in
-            stoppingOnPurpose = true
-            defer { self.stream = nil; self.recordingOutput = nil }
-            return self.stream
+        try await stop()
+    }
+
+    private func finishWriter() async throws {
+        let writer: MovieWriter? = queue.sync {
+            let current = self.writer
+            self.writer = nil
+            return current
         }
-        if let stream { try? await stream.stopCapture() }
-        try await waitForFinish(timeout: 8)
+        guard let writer else { throw RecorderError.emptyFile }
+        try await writer.finish()
     }
 
-    private func waitForFinish(timeout: TimeInterval) async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            let (ready, current) = lock.withLock { () -> (Result<Void, Error>?, Int) in
-                if finishResult == nil { finishWaiter = continuation }
-                return (finishResult, generation)
-            }
-            if let ready {
-                continuation.resume(with: ready)
-                return
-            }
-            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { [weak self] in
-                self?.complete(.failure(RecorderError.finishTimeout), generation: current)
-            }
+    // MARK: SCStreamOutput
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard sampleBuffer.isValid, let writer else { return }
+        switch type {
+        case .screen:
+            guard Self.isCompleteFrame(sampleBuffer) else { return }
+            writer.appendVideo(sampleBuffer)
+        case .audio:
+            writer.appendAudio(sampleBuffer, microphone: false)
+        case .microphone:
+            writer.appendAudio(sampleBuffer, microphone: true)
+        @unknown default:
+            break
         }
     }
 
-    private func complete(_ result: Result<Void, Error>, generation expected: Int? = nil) {
-        lock.lock()
-        if let expected, expected != generation {
-            lock.unlock()
-            return
-        }
-        if finishResult == nil { finishResult = result }
-        let waiter = finishWaiter
-        finishWaiter = nil
-        let final = finishResult!
-        lock.unlock()
-        waiter?.resume(with: final)
-    }
-
-    // MARK: SCRecordingOutputDelegate
-
-    func recordingOutputDidStartRecording(_ recordingOutput: SCRecordingOutput) {
-        Log.debug("recording output started")
-    }
-
-    func recordingOutputDidFinishRecording(_ recordingOutput: SCRecordingOutput) {
-        Log.debug("recording output finished")
-        complete(.success(()))
-    }
-
-    func recordingOutput(_ recordingOutput: SCRecordingOutput, didFailWithError error: Error) {
-        Log.debug("recording output failed: \(error)")
-        complete(.failure(error))
+    /// ScreenCaptureKit also sends "idle" samples with no picture when nothing changed on screen.
+    private static func isCompleteFrame(_ sampleBuffer: CMSampleBuffer) -> Bool {
+        guard let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
+              let rawStatus = attachments.first?[.status] as? Int,
+              let status = SCFrameStatus(rawValue: rawStatus)
+        else { return false }
+        return status == .complete && sampleBuffer.imageBuffer != nil
     }
 
     // MARK: SCStreamDelegate
@@ -201,7 +188,157 @@ final class ScreenRecorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegat
     }
 }
 
-/// ScreenCaptureKit writes system audio and the microphone as two separate audio tracks.
+/// AVAssetWriter wrapper: one video track (H.264 High / HEVC at a high bitrate) plus up to two audio tracks.
+/// Every method except `finish`/`cancel` runs on the capture queue.
+final class MovieWriter {
+    let videoBitRate: Int
+    private let writer: AVAssetWriter
+    private let videoInput: AVAssetWriterInput
+    private let systemAudioInput: AVAssetWriterInput?
+    private let microphoneInput: AVAssetWriterInput?
+    private var sessionStarted = false
+    private var lastVideoSample: CMSampleBuffer?
+    private var droppedFrames = 0
+    private var writtenFrames = 0
+
+    /// About 0.14 bits per pixel per frame: crisp text for screen content without huge files.
+    static func bitRate(width: Int, height: Int, frameRate: Int) -> Int {
+        let raw = Double(width * height) * Double(frameRate) * 0.14
+        return Int(min(max(raw, 8_000_000), 120_000_000))
+    }
+
+    init(url: URL, fileType: AVFileType, codec: VideoCodec, width: Int, height: Int, frameRate: Int,
+         systemAudio: Bool, microphone: Bool) throws {
+        writer = try AVAssetWriter(outputURL: url, fileType: fileType)
+        writer.shouldOptimizeForNetworkUse = true
+
+        videoBitRate = Self.bitRate(width: width, height: height, frameRate: frameRate)
+        var compression: [String: Any] = [
+            AVVideoAverageBitRateKey: videoBitRate,
+            AVVideoExpectedSourceFrameRateKey: frameRate,
+            AVVideoMaxKeyFrameIntervalKey: frameRate * 2,
+        ]
+        compression[AVVideoProfileLevelKey] = codec == .h264
+            ? AVVideoProfileLevelH264HighAutoLevel
+            : (kVTProfileLevel_HEVC_Main_AutoLevel as String)
+        videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: codec.avCodec,
+            AVVideoWidthKey: width,
+            AVVideoHeightKey: height,
+            AVVideoCompressionPropertiesKey: compression,
+            AVVideoColorPropertiesKey: [
+                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
+            ],
+        ])
+        videoInput.expectsMediaDataInRealTime = true
+        guard writer.canAdd(videoInput) else { throw writer.error ?? RecorderError.emptyFile }
+        writer.add(videoInput)
+
+        func audioInput(channels: Int) -> AVAssetWriterInput {
+            let input = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVSampleRateKey: 48_000,
+                AVNumberOfChannelsKey: channels,
+                AVEncoderBitRateKey: channels == 2 ? 192_000 : 128_000,
+            ])
+            input.expectsMediaDataInRealTime = true
+            return input
+        }
+        systemAudioInput = systemAudio ? audioInput(channels: 2) : nil
+        microphoneInput = microphone ? audioInput(channels: 1) : nil
+        for input in [systemAudioInput, microphoneInput].compactMap({ $0 }) where writer.canAdd(input) {
+            writer.add(input)
+        }
+        guard writer.startWriting() else { throw writer.error ?? RecorderError.emptyFile }
+    }
+
+    func appendVideo(_ sample: CMSampleBuffer) {
+        guard writer.status == .writing else { return }
+        if !sessionStarted {
+            Log.debug("video starts at pts \(sample.presentationTimeStamp.seconds)")
+            writer.startSession(atSourceTime: sample.presentationTimeStamp)
+            sessionStarted = true
+        }
+        guard videoInput.isReadyForMoreMediaData else {
+            droppedFrames += 1
+            return
+        }
+        if videoInput.append(sample) {
+            lastVideoSample = sample
+            writtenFrames += 1
+        }
+    }
+
+    private var audioStats: [String: Int] = [:]
+    private var loggedAudioFormats: Set<String> = []
+
+    func appendAudio(_ sample: CMSampleBuffer, microphone: Bool) {
+        let key = microphone ? "mic" : "sys"
+        if !loggedAudioFormats.contains(key), Log.enabled, let format = sample.formatDescription?.audioStreamBasicDescription {
+            loggedAudioFormats.insert(key)
+            Log.debug("\(key) audio format: \(format.mSampleRate) Hz, \(format.mChannelsPerFrame) ch, flags \(format.mFormatFlags), pts \(sample.presentationTimeStamp.seconds)")
+        }
+        guard sessionStarted else { audioStats["\(key) before video", default: 0] += 1; return }
+        guard writer.status == .writing, let input = microphone ? microphoneInput : systemAudioInput else { return }
+        guard input.isReadyForMoreMediaData else { audioStats["\(key) not ready", default: 0] += 1; return }
+        if Log.enabled { audioStats["\(key) peak‰", default: 0] = max(audioStats["\(key) peak‰", default: 0], Self.peakPermille(sample)) }
+        if input.append(sample) {
+            audioStats["\(key) ok", default: 0] += 1
+        } else {
+            audioStats["\(key) failed", default: 0] += 1
+        }
+    }
+
+    /// Loudest sample in a float PCM buffer, in thousandths of full scale (only for the self-test log).
+    private static func peakPermille(_ sample: CMSampleBuffer) -> Int {
+        guard let format = sample.formatDescription?.audioStreamBasicDescription,
+              format.mFormatFlags & kAudioFormatFlagIsFloat != 0, format.mBitsPerChannel == 32
+        else { return -1 }
+        var peak: Float = 0
+        try? sample.withAudioBufferList { list, _ in
+            for buffer in list {
+                guard let data = buffer.mData else { continue }
+                let count = Int(buffer.mDataByteSize) / MemoryLayout<Float>.size
+                let floats = data.bindMemory(to: Float.self, capacity: count)
+                for i in 0..<count where floats[i].isFinite { peak = max(peak, abs(floats[i])) }
+            }
+        }
+        return Int(min(peak, 1000) * 1000)
+    }
+
+    /// Ends the file. The last picture is repeated up to "now" so the video lasts until Stop was pressed,
+    /// even when the screen did not change at the end.
+    func finish() async throws {
+        guard sessionStarted else {
+            writer.cancelWriting()
+            throw RecorderError.emptyFile
+        }
+        let now = CMClockGetTime(CMClockGetHostTimeClock())
+        if let last = lastVideoSample, writer.status == .writing, now > last.presentationTimeStamp,
+           let copy = try? CMSampleBuffer(copying: last, withNewTiming: [
+               CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: now, decodeTimeStamp: .invalid)
+           ]),
+           videoInput.isReadyForMoreMediaData {
+            videoInput.append(copy)
+        }
+        lastVideoSample = nil
+        Log.debug("frames written \(writtenFrames), dropped \(droppedFrames); audio \(audioStats); writer \(writer.status.rawValue) \(String(describing: writer.error))")
+        videoInput.markAsFinished()
+        systemAudioInput?.markAsFinished()
+        microphoneInput?.markAsFinished()
+        writer.endSession(atSourceTime: now)
+        await writer.finishWriting()
+        guard writer.status == .completed else { throw writer.error ?? RecorderError.emptyFile }
+    }
+
+    func cancel() {
+        writer.cancelWriting()
+    }
+}
+
+/// The recording keeps system audio and the microphone as two separate audio tracks.
 /// Many players and websites only play the first one, so they are mixed into one track
 /// (the video is copied as it is, not re-encoded).
 enum AudioTrackMerger {
