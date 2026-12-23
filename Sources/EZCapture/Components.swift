@@ -154,6 +154,9 @@ struct DropdownLabel: View {
         .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.field))
         .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.fieldBorder, lineWidth: 1))
         .contentShape(Rectangle())
+        // One element for VoiceOver ("Desktop"), not the folder icon and chevron separately.
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(text)
     }
 }
 

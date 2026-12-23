@@ -2,7 +2,7 @@
 
 Aplikasi Mac untuk merekam layar. Ada tiga cara merekam: seluruh layar (**Full Screen**), area pilihan (**Selected Area**), atau satu jendela (**Window**). Suara sistem dan mikrofon juga bisa ikut direkam.
 
-![Desain](Resources/design-reference.webp)
+![EZ Capture](docs/screenshot.png)
 
 ## Fitur
 
