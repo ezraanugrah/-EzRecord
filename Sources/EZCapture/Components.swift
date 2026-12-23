@@ -102,19 +102,30 @@ struct PillToggleStyle: ToggleStyle {
 }
 
 /// System audio / Microphone card with an icon, a label and a switch.
-struct ToggleCard: View {
+struct ToggleCard<Title: View>: View {
     let title: String
     let symbol: String
+    var subtitle: String? = nil
     @Binding var isOn: Bool
+    @ViewBuilder var titleView: () -> Title
 
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: symbol)
                 .font(.system(size: 18, weight: .regular))
                 .frame(width: 28)
-            Text(title)
-                .font(.system(size: 15))
-            Spacer(minLength: 8)
+            VStack(alignment: .leading, spacing: 0) {
+                titleView()
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.secondaryText)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+            .layoutPriority(1)
+            Spacer(minLength: 2)
             Toggle(title, isOn: $isOn)
                 .toggleStyle(PillToggleStyle())
                 .labelsHidden()
@@ -124,6 +135,45 @@ struct ToggleCard: View {
         .padding(.trailing, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(CardBackground())
+    }
+}
+
+extension ToggleCard where Title == Text {
+    init(title: String, symbol: String, subtitle: String? = nil, isOn: Binding<Bool>) {
+        self.init(title: title, symbol: symbol, subtitle: subtitle, isOn: isOn) {
+            Text(title).font(.system(size: 15))
+        }
+    }
+}
+
+/// A small sound meter: icon plus a bar that fills with the level (−50 dB … 0 dB).
+struct LevelMeter: View {
+    let symbol: String
+    let level: Float
+    let label: String
+
+    private var fraction: CGFloat {
+        let db = 20 * log10(max(Double(level), 0.000_01))
+        return CGFloat(min(max((db + 50) / 50, 0), 1))
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: symbol)
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.secondaryText)
+            ZStack(alignment: .leading) {
+                Capsule().fill(Theme.text.opacity(0.14))
+                Capsule()
+                    .fill(fraction > 0.9 ? Theme.warning : Color.green.opacity(0.85))
+                    .frame(width: 38 * fraction)
+                    .animation(.linear(duration: 0.08), value: fraction)
+            }
+            .frame(width: 38, height: 5)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityValue("\(Int(fraction * 100)) percent")
     }
 }
 

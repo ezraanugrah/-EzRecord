@@ -24,11 +24,9 @@ struct ContentView: View {
                 .opacity(locked && recorder.phase != .recording ? 0.75 : 1)
 
                 HStack(spacing: 14) {
-                    ToggleCard(title: "System audio", symbol: "speaker.wave.2", isOn: $settings.systemAudio)
-                    ToggleCard(title: "Microphone", symbol: "mic", isOn: Binding(
-                        get: { settings.microphone },
-                        set: { recorder.setMicrophone($0) }
-                    ))
+                    ToggleCard(title: "System audio", symbol: "speaker.wave.2", subtitle: "Sound from this Mac",
+                               isOn: $settings.systemAudio)
+                    MicrophoneCard()
                 }
                 .frame(height: 43)
                 .padding(.top, 21)
@@ -111,6 +109,57 @@ struct ContentView: View {
                         .environmentObject(recorder)
                 }
         )
+    }
+}
+
+/// Microphone on/off; the title opens a menu to choose which microphone.
+struct MicrophoneCard: View {
+    @EnvironmentObject private var settings: AppSettings
+    @EnvironmentObject private var recorder: RecorderController
+    @EnvironmentObject private var microphones: MicrophoneList
+
+    var body: some View {
+        ToggleCard(title: "Microphone", symbol: "mic", subtitle: shortName,
+                   isOn: Binding(get: { settings.microphone }, set: { recorder.setMicrophone($0) })) {
+            Menu {
+                if microphones.inputs.isEmpty {
+                    Text("No microphone found")
+                } else {
+                    Section("Record sound from") {
+                        Picker("Microphone", selection: Binding(
+                            get: { microphones.selected?.id ?? "" },
+                            set: { settings.microphoneDeviceID = $0 }
+                        )) {
+                            ForEach(microphones.inputs) { input in
+                                Text(input.bluetooth ? "\(input.name) (Bluetooth)" : input.name).tag(input.id)
+                            }
+                        }
+                        .pickerStyle(.inline)
+                        .labelsHidden()
+                    }
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Text("Microphone").font(.system(size: 15))
+                    Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                }
+                .contentShape(Rectangle())
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Choose the microphone")
+            .onAppear { microphones.refresh() }
+        }
+        .help(microphones.selected?.name ?? "")
+    }
+
+    /// "MacBook Pro Microphone" → "MacBook Pro", so it fits under the title.
+    private var shortName: String {
+        guard let name = microphones.selected?.name else { return "No microphone found" }
+        let trimmed = name.replacingOccurrences(of: " Microphone", with: "", options: [.caseInsensitive, .anchored, .backwards])
+        return trimmed.isEmpty ? name : trimmed
     }
 }
 
@@ -265,6 +314,38 @@ struct SaveFolderMenuItems: View {
     }
 }
 
+/// After saving: which sounds are in the video.
+struct SoundNote: View {
+    let sound: SoundReport
+
+    private var heard: [String] {
+        var parts: [String] = []
+        if sound.systemAudio && sound.heardSystem { parts.append("Mac") }
+        if sound.microphone && sound.heardMicrophone { parts.append("mic") }
+        return parts
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text("·").foregroundStyle(Theme.secondaryText)
+            if sound.microphone && !sound.heardMicrophone {
+                Image(systemName: "mic.slash.fill").font(.system(size: 11)).foregroundStyle(Theme.warning)
+                Text("Mic was silent").foregroundStyle(Theme.warning)
+            } else if heard.isEmpty {
+                Image(systemName: "speaker.slash.fill").font(.system(size: 11)).foregroundStyle(Theme.secondaryText)
+                Text("No sound").foregroundStyle(Theme.secondaryText)
+            } else {
+                Image(systemName: "waveform").font(.system(size: 11)).foregroundStyle(Theme.secondaryText)
+                Text("Sound: " + heard.joined(separator: " + ")).foregroundStyle(Theme.secondaryText)
+            }
+        }
+        .fixedSize()
+        .help(sound.microphone && !sound.heardMicrophone
+              ? "The microphone was on but picked up nothing. Check the microphone chosen under Microphone."
+              : "Sounds in this video")
+    }
+}
+
 struct StatusLine: View {
     @EnvironmentObject private var recorder: RecorderController
     @State private var hovered = false
@@ -282,23 +363,36 @@ struct StatusLine: View {
                     Text("Recording  \(TimeFormat.clock(recorder.elapsed))")
                         .monospacedDigit()
                         .foregroundStyle(Theme.text)
-                }
-            case .saved(let url):
-                Button {
-                    NSWorkspace.shared.activateFileViewerSelecting([url])
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.green.opacity(0.85))
-                        Text("Saved “\(url.lastPathComponent)”")
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .underline(hovered)
-                            .foregroundStyle(Theme.text.opacity(0.9))
+                    if recorder.recordingSound.systemAudio {
+                        LevelMeter(symbol: "speaker.wave.2.fill", level: recorder.levels.system, label: "System audio level")
+                            .padding(.leading, 6)
+                    }
+                    if recorder.recordingSound.microphone {
+                        LevelMeter(symbol: "mic.fill", level: recorder.levels.microphone, label: "Microphone level")
+                            .padding(.leading, 4)
                     }
                 }
-                .buttonStyle(.plain)
-                .onHover { hovered = $0 }
-                .help("Show in Finder")
+            case .saved(let url, let sound):
+                HStack(spacing: 8) {
+                    Button {
+                        NSWorkspace.shared.activateFileViewerSelecting([url])
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.green.opacity(0.85))
+                            Text("Saved “\(url.lastPathComponent)”")
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .underline(hovered)
+                                .foregroundStyle(Theme.text.opacity(0.9))
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { hovered = $0 }
+                    .help("Show in Finder")
+                    if let sound {
+                        SoundNote(sound: sound)
+                    }
+                }
             case .error(let text, let link):
                 HStack(spacing: 6) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning)

@@ -21,6 +21,8 @@ final class AppSettings: ObservableObject {
     @Published var codec: VideoCodec { didSet { defaults.set(codec.rawValue, forKey: Keys.codec) } }
     @Published var revealWhenDone: Bool { didSet { defaults.set(revealWhenDone, forKey: Keys.reveal) } }
     @Published var hideWindowWhileRecording: Bool { didSet { defaults.set(hideWindowWhileRecording, forKey: Keys.hideWindow) } }
+    /// Empty means the Mac's own microphone.
+    @Published var microphoneDeviceID: String { didSet { defaults.set(microphoneDeviceID, forKey: Keys.microphoneDevice) } }
     @Published var camera: Bool { didSet { defaults.set(camera, forKey: Keys.camera) } }
     /// Empty means the built-in camera.
     @Published var cameraDeviceID: String { didSet { defaults.set(cameraDeviceID, forKey: Keys.cameraDevice) } }
@@ -46,6 +48,7 @@ final class AppSettings: ObservableObject {
         static let hideWindow = "hideWindowWhileRecording"
         static let display = "fullScreenDisplayID"
         static let camera = "camera"
+        static let microphoneDevice = "microphoneDevice"
         static let cameraDevice = "cameraDevice"
         static let cameraShape = "cameraShape"
         static let cameraSize = "cameraSize"
@@ -74,6 +77,7 @@ final class AppSettings: ObservableObject {
             Keys.hideWindow: false,
             Keys.display: 0,
             Keys.camera: false,
+            Keys.microphoneDevice: "",
             Keys.cameraDevice: "",
             Keys.cameraShape: CameraShape.rounded.rawValue,
             Keys.cameraSize: CameraSize.medium.rawValue,
@@ -94,6 +98,7 @@ final class AppSettings: ObservableObject {
         hideWindowWhileRecording = defaults.bool(forKey: Keys.hideWindow)
         fullScreenDisplayID = UInt32(clamping: defaults.integer(forKey: Keys.display))
         camera = defaults.bool(forKey: Keys.camera)
+        microphoneDeviceID = defaults.string(forKey: Keys.microphoneDevice) ?? ""
         cameraDeviceID = defaults.string(forKey: Keys.cameraDevice) ?? ""
         cameraShape = CameraShape(rawValue: defaults.string(forKey: Keys.cameraShape) ?? "") ?? .rounded
         cameraSize = CameraSize(rawValue: defaults.string(forKey: Keys.cameraSize) ?? "") ?? .medium
@@ -124,6 +129,7 @@ final class AppSettings: ObservableObject {
         return CaptureOptions(
             systemAudio: systemAudio,
             microphone: microphone,
+            microphoneDeviceID: microphone ? Microphones.resolve(savedID: microphoneDeviceID, in: Microphones.list())?.id : nil,
             resolution: resolution,
             frameRate: frameRate,
             folder: folder,

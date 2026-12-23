@@ -13,7 +13,7 @@ final class RecorderController: ObservableObject {
         case ready
         case info(String)
         case recording
-        case saved(URL)
+        case saved(URL, SoundReport?)
         case error(String, SystemSettingsLink?)
     }
 
@@ -21,6 +21,11 @@ final class RecorderController: ObservableObject {
     @Published private(set) var elapsed: TimeInterval = 0
     @Published var status: Status = .ready
     @Published var showWindowPicker = false
+    /// Live sound levels while recording, for the meters under the button.
+    @Published private(set) var levels = AudioLevels()
+    /// Which sounds the current recording takes (system audio, microphone).
+    @Published private(set) var recordingSound = SoundReport()
+    private(set) var lastSoundReport: SoundReport?
 
     weak var mainWindow: NSWindow?
     let camera: CameraManager
@@ -49,6 +54,14 @@ final class RecorderController: ObservableObject {
         }
         engine.onUnexpectedStop = { [weak self] error in
             Task { @MainActor in await self?.handleUnexpectedStop(error) }
+        }
+        engine.onLevels = { [weak self] levels in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, self.phase == .recording else { return }
+                    self.levels = levels
+                }
+            }
         }
         statusItem.onStop = { [weak self] in
             Task { @MainActor in await self?.stopRecording() }
@@ -170,6 +183,9 @@ final class RecorderController: ObservableObject {
         Log.debug("recording")
         currentURL = url
         currentTarget = target
+        levels = AudioLevels()
+        recordingSound = SoundReport(systemAudio: options.systemAudio, microphone: options.microphone)
+        lastSoundReport = nil
         self.follow = follow
         followFrame = follow?.frame
         if follow != nil { startFollowing() }
@@ -197,8 +213,8 @@ final class RecorderController: ObservableObject {
         status = .info("Saving…")
         endRecordingUI()
         do {
-            try await engine.stop()
-            return await finishFile()
+            let report = try await engine.stop()
+            return await finishFile(report: report)
         } catch {
             return await finishFile(fallbackError: error)
         }
@@ -210,15 +226,15 @@ final class RecorderController: ObservableObject {
         status = .info("Saving…")
         endRecordingUI()
         do {
-            try await engine.finishAfterUnexpectedStop()
-            _ = await finishFile()
+            let report = try await engine.finishAfterUnexpectedStop()
+            _ = await finishFile(report: report)
         } catch {
             _ = await finishFile(fallbackError: error)
         }
     }
 
     /// Checks the file, mixes the audio tracks if needed and shows the result.
-    private func finishFile(fallbackError: Error? = nil) async -> URL? {
+    private func finishFile(report: SoundReport? = nil, fallbackError: Error? = nil) async -> URL? {
         defer {
             phase = .idle
             currentURL = nil
@@ -233,7 +249,8 @@ final class RecorderController: ObservableObject {
         // ScreenCaptureKit creates the file readable by the owner only; make it a normal file.
         try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
         let final = await AudioTrackMerger.mergeIfNeeded(url, fileType: options.format.fileType)
-        status = .saved(final)
+        lastSoundReport = report
+        status = .saved(final, report)
         if options.revealWhenDone {
             NSWorkspace.shared.activateFileViewerSelecting([final])
         }
@@ -246,6 +263,7 @@ final class RecorderController: ObservableObject {
         followTimer?.invalidate()
         followTimer = nil
         follow = nil
+        levels = AudioLevels()
         statusItem.hide()
         border.hide()
     }
@@ -410,7 +428,8 @@ final class RecorderController: ObservableObject {
     // MARK: Automated check (used by scripts/selftest.sh, not by the UI)
 
     func runSelfTest(seconds: Double, target: String, area: CGRect?, outputFolder: URL?, microphone: Bool,
-                     resolution: ResolutionOption?, cameraTest: Bool, windowPID: Int32?, resultPath: String?) {
+                     resolution: ResolutionOption?, cameraTest: Bool, windowPID: Int32?, micDevice: String?,
+                     resultPath: String?) {
         Task {
             var result: [String: Any] = ["target": target]
             do {
@@ -418,6 +437,11 @@ final class RecorderController: ObservableObject {
                 options.revealWhenDone = false
                 options.hideWindowWhileRecording = false
                 options.microphone = microphone
+                if microphone {
+                    let inputs = Microphones.list()
+                    options.microphoneDeviceID = micDevice.flatMap { wanted in inputs.first { $0.id == wanted || $0.name == wanted } }?.id
+                        ?? Microphones.resolve(savedID: "", in: inputs)?.id
+                }
                 if let resolution { options.resolution = resolution }
                 if let outputFolder { options.folder = outputFolder }
                 let screen = NSScreen.main ?? NSScreen.screens[0]
@@ -474,6 +498,11 @@ final class RecorderController: ObservableObject {
                 }
                 result["ok"] = true
                 result["file"] = url.path
+                if let sound = lastSoundReport {
+                    result["sound"] = ["systemAudio": sound.systemAudio, "microphone": sound.microphone,
+                                       "heardSystem": sound.heardSystem, "heardMicrophone": sound.heardMicrophone]
+                }
+                result["microphoneDevice"] = options.microphoneDeviceID ?? ""
             } catch {
                 result["ok"] = false
                 result["error"] = "\(error)"
@@ -490,5 +519,7 @@ final class RecorderController: ObservableObject {
         phase = .recording
         status = .recording
         elapsed = 12
+        recordingSound = SoundReport(systemAudio: true, microphone: true)
+        levels = AudioLevels(system: 0.35, microphone: 0.06)
     }
 }

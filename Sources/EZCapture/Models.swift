@@ -96,6 +96,8 @@ enum CaptureTarget {
 struct CaptureOptions {
     var systemAudio: Bool
     var microphone: Bool
+    /// Which microphone (AVCaptureDevice unique ID); nil = macOS's default input.
+    var microphoneDeviceID: String?
     var resolution: ResolutionOption
     var frameRate: FrameRateOption
     var folder: URL

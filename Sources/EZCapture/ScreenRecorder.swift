@@ -18,6 +18,20 @@ enum RecorderError: LocalizedError {
     }
 }
 
+/// How loud the Mac's sound and the microphone are right now (0…1, peak).
+struct AudioLevels: Equatable {
+    var system: Float = 0
+    var microphone: Float = 0
+}
+
+/// Which sounds ended up in a recording.
+struct SoundReport: Equatable {
+    var systemAudio = false
+    var microphone = false
+    var heardSystem = false
+    var heardMicrophone = false
+}
+
 /// A window recorded together with the camera bubble: the recorded part of the screen follows it when it moves.
 struct WindowFollow {
     let windowID: CGWindowID
@@ -102,6 +116,9 @@ enum CapturePlanner {
         config.sampleRate = 48_000
         config.channelCount = 2
         config.captureMicrophone = options.microphone
+        if options.microphone, let id = options.microphoneDeviceID {
+            config.microphoneCaptureDeviceID = id
+        }
         return (filter, config, follow)
     }
 }
@@ -121,6 +138,8 @@ final class ScreenRecorder: NSObject, SCStreamDelegate, SCStreamOutput {
     /// Called on the main queue when capture ends without the user pressing Stop
     /// (the window closed, a screen was unplugged, or macOS stopped the recording).
     var onUnexpectedStop: ((Error) -> Void)?
+    /// Sound levels about 12 times a second while recording (called on a background queue).
+    var onLevels: ((AudioLevels) -> Void)?
 
     func start(filter: SCContentFilter, configuration: SCStreamConfiguration, outputURL: URL,
                fileType: AVFileType, codec: VideoCodec, frameRate: Int) async throws {
@@ -129,6 +148,7 @@ final class ScreenRecorder: NSObject, SCStreamDelegate, SCStreamOutput {
             width: configuration.width, height: configuration.height, frameRate: frameRate,
             systemAudio: configuration.capturesAudio, microphone: configuration.captureMicrophone
         )
+        writer.onLevels = onLevels
         let stream = SCStream(filter: filter, configuration: configuration, delegate: self)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
         if configuration.capturesAudio {
@@ -155,7 +175,8 @@ final class ScreenRecorder: NSObject, SCStreamDelegate, SCStreamOutput {
     }
 
     /// Stops capture and waits until the movie file is complete.
-    func stop() async throws {
+    @discardableResult
+    func stop() async throws -> SoundReport {
         let stream = lock.withLock { () -> SCStream? in
             stoppingOnPurpose = true
             defer {
@@ -167,7 +188,7 @@ final class ScreenRecorder: NSObject, SCStreamDelegate, SCStreamOutput {
         if let stream {
             do { try await stream.stopCapture() } catch { Log.debug("stopCapture: \(error)") }
         }
-        try await finishWriter()
+        return try await finishWriter()
     }
 
     /// Changes which part of the screen is recorded (used to follow a moving window).
@@ -183,18 +204,19 @@ final class ScreenRecorder: NSObject, SCStreamDelegate, SCStreamOutput {
     }
 
     /// After an unexpected stop: close the file that was already being written.
-    func finishAfterUnexpectedStop() async throws {
+    @discardableResult
+    func finishAfterUnexpectedStop() async throws -> SoundReport {
         try await stop()
     }
 
-    private func finishWriter() async throws {
+    private func finishWriter() async throws -> SoundReport {
         let writer: MovieWriter? = queue.sync {
             let current = self.writer
             self.writer = nil
             return current
         }
         guard let writer else { throw RecorderError.emptyFile }
-        try await writer.finish()
+        return try await writer.finish()
     }
 
     // MARK: SCStreamOutput
@@ -321,6 +343,12 @@ final class MovieWriter {
 
     private var audioStats: [String: Int] = [:]
     private var loggedAudioFormats: Set<String> = []
+    var onLevels: ((AudioLevels) -> Void)?
+    private var pendingLevels = AudioLevels()
+    private var lastLevelReport: CFTimeInterval = 0
+    private var report = SoundReport()
+    /// About −50 dBFS: anything louder counts as "there was sound".
+    private static let heardThreshold: Float = 0.003
 
     func appendAudio(_ sample: CMSampleBuffer, microphone: Bool) {
         let key = microphone ? "mic" : "sys"
@@ -331,34 +359,57 @@ final class MovieWriter {
         guard sessionStarted else { audioStats["\(key) before video", default: 0] += 1; return }
         guard writer.status == .writing, let input = microphone ? microphoneInput : systemAudioInput else { return }
         guard input.isReadyForMoreMediaData else { audioStats["\(key) not ready", default: 0] += 1; return }
-        if Log.enabled { audioStats["\(key) peak‰", default: 0] = max(audioStats["\(key) peak‰", default: 0], Self.peakPermille(sample)) }
-        if input.append(sample) {
-            audioStats["\(key) ok", default: 0] += 1
-        } else {
+        guard input.append(sample) else {
             audioStats["\(key) failed", default: 0] += 1
+            return
+        }
+        audioStats["\(key) ok", default: 0] += 1
+        let peak = Self.peakLevel(sample)
+        if microphone {
+            pendingLevels.microphone = max(pendingLevels.microphone, peak)
+            if peak > Self.heardThreshold { report.heardMicrophone = true }
+        } else {
+            pendingLevels.system = max(pendingLevels.system, peak)
+            if peak > Self.heardThreshold { report.heardSystem = true }
+        }
+        if Log.enabled { audioStats["\(key) peak‰", default: 0] = max(audioStats["\(key) peak‰", default: 0], Int(peak * 1000)) }
+        let now = CACurrentMediaTime()
+        if now - lastLevelReport >= 0.08 {
+            onLevels?(pendingLevels)
+            pendingLevels = AudioLevels()
+            lastLevelReport = now
         }
     }
 
-    /// Loudest sample in a float PCM buffer, in thousandths of full scale (only for the self-test log).
-    private static func peakPermille(_ sample: CMSampleBuffer) -> Int {
-        guard let format = sample.formatDescription?.audioStreamBasicDescription,
-              format.mFormatFlags & kAudioFormatFlagIsFloat != 0, format.mBitsPerChannel == 32
-        else { return -1 }
+    /// Loudest sample in a PCM buffer, 0…1 (float, 16-bit or 32-bit integer samples).
+    static func peakLevel(_ sample: CMSampleBuffer) -> Float {
+        guard let format = sample.formatDescription?.audioStreamBasicDescription else { return 0 }
+        let isFloat = format.mFormatFlags & kAudioFormatFlagIsFloat != 0
+        let isInteger = format.mFormatFlags & kAudioFormatFlagIsSignedInteger != 0
+        let bits = format.mBitsPerChannel
         var peak: Float = 0
         try? sample.withAudioBufferList { list, _ in
             for buffer in list {
                 guard let data = buffer.mData else { continue }
-                let count = Int(buffer.mDataByteSize) / MemoryLayout<Float>.size
-                let floats = data.bindMemory(to: Float.self, capacity: count)
-                for i in 0..<count where floats[i].isFinite { peak = max(peak, abs(floats[i])) }
+                let bytes = Int(buffer.mDataByteSize)
+                if isFloat && bits == 32 {
+                    let values = data.bindMemory(to: Float.self, capacity: bytes / 4)
+                    for i in 0..<(bytes / 4) where values[i].isFinite { peak = max(peak, abs(values[i])) }
+                } else if isInteger && bits == 16 {
+                    let values = data.bindMemory(to: Int16.self, capacity: bytes / 2)
+                    for i in 0..<(bytes / 2) { peak = max(peak, abs(Float(values[i])) / 32768) }
+                } else if isInteger && bits == 32 {
+                    let values = data.bindMemory(to: Int32.self, capacity: bytes / 4)
+                    for i in 0..<(bytes / 4) { peak = max(peak, abs(Float(values[i])) / 2_147_483_648) }
+                }
             }
         }
-        return Int(min(peak, 1000) * 1000)
+        return min(peak, 1)
     }
 
     /// Ends the file. The last picture is repeated up to "now" so the video lasts until Stop was pressed,
     /// even when the screen did not change at the end.
-    func finish() async throws {
+    func finish() async throws -> SoundReport {
         guard sessionStarted else {
             writer.cancelWriting()
             throw RecorderError.emptyFile
@@ -379,6 +430,10 @@ final class MovieWriter {
         writer.endSession(atSourceTime: now)
         await writer.finishWriting()
         guard writer.status == .completed else { throw writer.error ?? RecorderError.emptyFile }
+        var result = report
+        result.systemAudio = systemAudioInput != nil
+        result.microphone = microphoneInput != nil
+        return result
     }
 
     func cancel() {

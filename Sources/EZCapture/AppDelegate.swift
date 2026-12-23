@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let settings = AppSettings.shared
     private let ui = UIState.shared
     private lazy var recorder = RecorderController(settings: settings)
+    private lazy var microphones = MicrophoneList(settings: settings)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.appearance = NSAppearance(named: .darkAqua)
@@ -40,6 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             .environmentObject(settings)
             .environmentObject(recorder)
             .environmentObject(recorder.camera)
+            .environmentObject(microphones)
             .environmentObject(ui)
             .environment(\.colorScheme, .dark)
         let hosting = NSHostingView(rootView: root)
@@ -187,6 +189,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 resolution: value(after: "--resolution").flatMap(ResolutionOption.init(rawValue:)) ?? .original,
                 cameraTest: args.contains("--camera"),
                 windowPID: value(after: "--window-pid").flatMap(Int32.init),
+                micDevice: value(after: "--mic-device"),
                 resultPath: value(after: "--result")
             )
         }
