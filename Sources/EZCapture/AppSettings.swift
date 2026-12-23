@@ -21,6 +21,12 @@ final class AppSettings: ObservableObject {
     @Published var codec: VideoCodec { didSet { defaults.set(codec.rawValue, forKey: Keys.codec) } }
     @Published var revealWhenDone: Bool { didSet { defaults.set(revealWhenDone, forKey: Keys.reveal) } }
     @Published var hideWindowWhileRecording: Bool { didSet { defaults.set(hideWindowWhileRecording, forKey: Keys.hideWindow) } }
+    @Published var camera: Bool { didSet { defaults.set(camera, forKey: Keys.camera) } }
+    /// Empty means the built-in camera.
+    @Published var cameraDeviceID: String { didSet { defaults.set(cameraDeviceID, forKey: Keys.cameraDevice) } }
+    @Published var cameraShape: CameraShape { didSet { defaults.set(cameraShape.rawValue, forKey: Keys.cameraShape) } }
+    @Published var cameraSize: CameraSize { didSet { defaults.set(cameraSize.rawValue, forKey: Keys.cameraSize) } }
+    @Published var cameraMirror: Bool { didSet { defaults.set(cameraMirror, forKey: Keys.cameraMirror) } }
     /// 0 means "the screen EZ Capture is on".
     @Published var fullScreenDisplayID: UInt32 { didSet { defaults.set(Int(fullScreenDisplayID), forKey: Keys.display) } }
 
@@ -39,6 +45,11 @@ final class AppSettings: ObservableObject {
         static let reveal = "revealWhenDone"
         static let hideWindow = "hideWindowWhileRecording"
         static let display = "fullScreenDisplayID"
+        static let camera = "camera"
+        static let cameraDevice = "cameraDevice"
+        static let cameraShape = "cameraShape"
+        static let cameraSize = "cameraSize"
+        static let cameraMirror = "cameraMirror"
     }
 
     static var desktopPath: String {
@@ -62,6 +73,11 @@ final class AppSettings: ObservableObject {
             Keys.reveal: true,
             Keys.hideWindow: false,
             Keys.display: 0,
+            Keys.camera: false,
+            Keys.cameraDevice: "",
+            Keys.cameraShape: CameraShape.rounded.rawValue,
+            Keys.cameraSize: CameraSize.medium.rawValue,
+            Keys.cameraMirror: true,
         ])
         mode = CaptureMode(rawValue: defaults.string(forKey: Keys.mode) ?? "") ?? .area
         systemAudio = defaults.bool(forKey: Keys.systemAudio)
@@ -77,6 +93,11 @@ final class AppSettings: ObservableObject {
         revealWhenDone = defaults.bool(forKey: Keys.reveal)
         hideWindowWhileRecording = defaults.bool(forKey: Keys.hideWindow)
         fullScreenDisplayID = UInt32(clamping: defaults.integer(forKey: Keys.display))
+        camera = defaults.bool(forKey: Keys.camera)
+        cameraDeviceID = defaults.string(forKey: Keys.cameraDevice) ?? ""
+        cameraShape = CameraShape(rawValue: defaults.string(forKey: Keys.cameraShape) ?? "") ?? .rounded
+        cameraSize = CameraSize(rawValue: defaults.string(forKey: Keys.cameraSize) ?? "") ?? .medium
+        cameraMirror = defaults.bool(forKey: Keys.cameraMirror)
     }
 
     var saveFolder: URL { URL(fileURLWithPath: saveFolderPath, isDirectory: true) }

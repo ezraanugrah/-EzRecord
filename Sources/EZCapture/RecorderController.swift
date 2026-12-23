@@ -23,6 +23,7 @@ final class RecorderController: ObservableObject {
     @Published var showWindowPicker = false
 
     weak var mainWindow: NSWindow?
+    let camera: CameraManager
 
     private let settings: AppSettings
     private let engine = ScreenRecorder()
@@ -34,9 +35,18 @@ final class RecorderController: ObservableObject {
     private var currentURL: URL?
     private var currentOptions: CaptureOptions?
     private var pendingOptions: CaptureOptions?
+    private var currentTarget: CaptureTarget?
+    private var follow: WindowFollow?
+    private var followFrame: CGRect?
+    private var followTimer: Timer?
 
     init(settings: AppSettings) {
         self.settings = settings
+        camera = CameraManager(settings: settings)
+        camera.onError = { [weak self] message in
+            self?.settings.camera = false
+            self?.status = .error(message, .camera)
+        }
         engine.onUnexpectedStop = { [weak self] error in
             Task { @MainActor in await self?.handleUnexpectedStop(error) }
         }
@@ -144,7 +154,14 @@ final class RecorderController: ObservableObject {
         phase = .starting
         status = .info("Starting…")
         Log.debug("planning capture")
-        let (filter, config) = try await CapturePlanner.make(target: target, options: options)
+        var include: [CGWindowID] = []
+        if camera.isShowing {
+            // Make sure the camera is inside what gets recorded.
+            if let region = Self.region(of: target) { camera.placeInside(region) }
+            include = [camera.windowID]
+            try? await Task.sleep(nanoseconds: 150_000_000)
+        }
+        let (filter, config, follow) = try await CapturePlanner.make(target: target, options: options, include: include)
         let url = try OutputFiles.newURL(in: options.folder, format: options.format)
         Log.debug("starting stream \(config.width)x\(config.height) → \(url.lastPathComponent)")
         try await engine.start(filter: filter, configuration: config, outputURL: url,
@@ -152,6 +169,10 @@ final class RecorderController: ObservableObject {
                                frameRate: options.frameRate.rawValue)
         Log.debug("recording")
         currentURL = url
+        currentTarget = target
+        self.follow = follow
+        followFrame = follow?.frame
+        if follow != nil { startFollowing() }
         currentOptions = options
         startDate = Date()
         elapsed = 0
@@ -222,6 +243,9 @@ final class RecorderController: ObservableObject {
     private func endRecordingUI() {
         timer?.invalidate()
         timer = nil
+        followTimer?.invalidate()
+        followTimer = nil
+        follow = nil
         statusItem.hide()
         border.hide()
     }
@@ -239,6 +263,57 @@ final class RecorderController: ObservableObject {
         }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
+    }
+
+    /// Keeps recording a window (with the camera on it) when the window is moved or resized.
+    private func startFollowing() {
+        followTimer?.invalidate()
+        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.followWindow() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        followTimer = timer
+    }
+
+    private func followWindow() {
+        guard let follow, let last = followFrame, let now = Self.windowFrame(follow.windowID), now != last else { return }
+        followFrame = now
+        let display = CGRect(origin: .zero, size: follow.displayFrame.size)
+        let source = now.offsetBy(dx: -follow.displayFrame.minX, dy: -follow.displayFrame.minY).intersection(display)
+        guard !source.isEmpty else { return }
+        Task { await engine.updateSourceRect(source) }
+        if now.size == last.size {
+            // Global top-left points go down, AppKit's go up.
+            camera.moveBy(dx: now.minX - last.minX, dy: -(now.minY - last.minY))
+        } else if let region = Self.appKitRect(fromTopLeft: now) {
+            camera.placeInside(region)
+        }
+    }
+
+    /// A window's frame in global top-left points, from the window server.
+    static func windowFrame(_ id: CGWindowID) -> CGRect? {
+        guard let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]],
+              let bounds = list.first?[kCGWindowBounds as String] as? NSDictionary,
+              let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary)
+        else { return nil }
+        return rect
+    }
+
+    static func appKitRect(fromTopLeft rect: CGRect) -> CGRect? {
+        guard let primary = NSScreen.screens.first else { return nil }
+        return CGRect(x: rect.minX, y: primary.frame.maxY - rect.maxY, width: rect.width, height: rect.height)
+    }
+
+    /// What a target records, in AppKit screen coordinates.
+    static func region(of target: CaptureTarget) -> CGRect? {
+        switch target {
+        case .display(let id):
+            return NSScreen.screens.first(where: { $0.displayID == id })?.visibleFrame
+        case .area(_, _, let globalRect):
+            return globalRect
+        case .window(let id):
+            return windowFrame(id).flatMap(appKitRect(fromTopLeft:))
+        }
     }
 
     private func fullScreenTarget() -> NSScreen {
@@ -259,6 +334,29 @@ final class RecorderController: ObservableObject {
         if CGRequestScreenCaptureAccess() { return true }
         status = .error("Allow EZ Capture under Screen & System Audio Recording, then reopen it.", .screenRecording)
         return false
+    }
+
+    func setCamera(_ on: Bool) {
+        guard on else {
+            settings.camera = false
+            return
+        }
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized:
+            settings.camera = true
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .video) { granted in
+                Task { @MainActor in
+                    self.settings.camera = granted
+                    if !granted {
+                        self.status = .error("Camera access is off for EZ Capture.", .camera)
+                    }
+                }
+            }
+        default:
+            settings.camera = false
+            status = .error("Camera access is off for EZ Capture.", .camera)
+        }
     }
 
     func setMicrophone(_ on: Bool) {
@@ -312,7 +410,7 @@ final class RecorderController: ObservableObject {
     // MARK: Automated check (used by scripts/selftest.sh, not by the UI)
 
     func runSelfTest(seconds: Double, target: String, area: CGRect?, outputFolder: URL?, microphone: Bool,
-                     resolution: ResolutionOption?, resultPath: String?) {
+                     resolution: ResolutionOption?, cameraTest: Bool, windowPID: Int32?, resultPath: String?) {
         Task {
             var result: [String: Any] = ["target": target]
             do {
@@ -323,6 +421,11 @@ final class RecorderController: ObservableObject {
                 if let resolution { options.resolution = resolution }
                 if let outputFolder { options.folder = outputFolder }
                 let screen = NSScreen.main ?? NSScreen.screens[0]
+                if cameraTest {
+                    // Green test bubble, started in the bottom-left corner of the screen so it has to be moved in.
+                    camera.showTestBubble(at: CGPoint(x: screen.visibleFrame.minX + 10, y: screen.visibleFrame.minY + 10))
+                    try await Task.sleep(nanoseconds: 300_000_000)
+                }
                 let captureTarget: CaptureTarget
                 switch target {
                 case "area":
@@ -333,7 +436,10 @@ final class RecorderController: ObservableObject {
                 case "window":
                     let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
                     let myPID = ProcessInfo.processInfo.processIdentifier
-                    guard let window = content.windows.first(where: {
+                    let byPID = windowPID.flatMap { pid in
+                        content.windows.first(where: { $0.owningApplication?.processID == pid && $0.frame.width > 100 })
+                    }
+                    guard let window = byPID ?? content.windows.first(where: {
                         $0.windowLayer == 0 && $0.frame.width > 200 && $0.owningApplication?.processID != myPID
                             && $0.owningApplication?.bundleIdentifier == "com.apple.finder"
                     }) ?? content.windows.first(where: {
@@ -347,6 +453,21 @@ final class RecorderController: ObservableObject {
                 }
                 try await begin(captureTarget, options: options)
                 try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                if cameraTest, let region = currentTarget.flatMap(Self.region(of:)) {
+                    // Where the bubble's centre is in the video, as a fraction from the top-left.
+                    var recorded = region
+                    if case .display(let id) = captureTarget, let full = NSScreen.screens.first(where: { $0.displayID == id }) {
+                        recorded = full.frame
+                    }
+                    let bubble = camera.frame
+                    result["cameraCenter"] = [(bubble.midX - recorded.minX) / recorded.width,
+                                              (recorded.maxY - bubble.midY) / recorded.height]
+                    if let frame = currentTarget.flatMap({ target -> CGRect? in
+                        if case .window(let id) = target { return Self.windowFrame(id) } else { return nil }
+                    }) {
+                        result["windowFrame"] = [frame.minX, frame.minY, frame.width, frame.height]
+                    }
+                }
                 Log.debug("stopping after \(seconds) s")
                 guard let url = await stopRecording() else {
                     throw NSError(domain: "EZCapture", code: 1, userInfo: [NSLocalizedDescriptionKey: "\(status)"])

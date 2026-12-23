@@ -34,6 +34,11 @@ struct ContentView: View {
                 .padding(.top, 21)
                 .disabled(locked)
 
+                CameraRow()
+                    .frame(height: 43)
+                    .padding(.top, 14)
+                    .disabled(locked)
+
                 HStack(spacing: 0) {
                     Text("Resolution").font(.system(size: 15))
                     Spacer(minLength: 12)
@@ -92,7 +97,7 @@ struct ContentView: View {
 
             Spacer(minLength: 0)
         }
-        .frame(width: 578, height: 432)
+        .frame(width: 578, height: 489)
         .background(Theme.window)
         .ignoresSafeArea()
         .sheet(isPresented: $ui.showSettings) {
@@ -106,6 +111,80 @@ struct ContentView: View {
                         .environmentObject(recorder)
                 }
         )
+    }
+}
+
+/// Camera on/off, which camera, and how the camera bubble looks.
+struct CameraRow: View {
+    @EnvironmentObject private var settings: AppSettings
+    @EnvironmentObject private var recorder: RecorderController
+    @EnvironmentObject private var camera: CameraManager
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Image(systemName: "video")
+                .font(.system(size: 17, weight: .regular))
+                .frame(width: 28)
+            Text("Camera")
+                .font(.system(size: 15))
+                .padding(.leading, 12)
+            Spacer(minLength: 14)
+            Dropdown(text: camera.selectedName, icon: settings.cameraShape == .circle ? "circle" : "rectangle") {
+                CameraMenuItems()
+            }
+            .frame(width: 300)
+            Spacer(minLength: 14)
+            Toggle("Camera", isOn: Binding(
+                get: { settings.camera },
+                set: { recorder.setCamera($0) }
+            ))
+            .toggleStyle(PillToggleStyle())
+            .labelsHidden()
+        }
+        .foregroundStyle(Theme.text)
+        .padding(.leading, 13)
+        .padding(.trailing, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(CardBackground())
+    }
+}
+
+struct CameraMenuItems: View {
+    @EnvironmentObject private var settings: AppSettings
+    @EnvironmentObject private var camera: CameraManager
+
+    var body: some View {
+        if camera.devices.isEmpty {
+            Text("No camera found")
+        } else {
+            Section("Camera") {
+                Picker("Camera", selection: Binding(
+                    get: { camera.effectiveDeviceID ?? "" },
+                    set: { settings.cameraDeviceID = $0 }
+                )) {
+                    ForEach(camera.devices) { Text($0.name).tag($0.id) }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            }
+        }
+        Section("Shape") {
+            Picker("Shape", selection: $settings.cameraShape) {
+                ForEach(CameraShape.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        }
+        Section("Size") {
+            Picker("Size", selection: $settings.cameraSize) {
+                ForEach(CameraSize.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        }
+        Section {
+            Toggle("Mirror", isOn: $settings.cameraMirror)
+        }
     }
 }
 

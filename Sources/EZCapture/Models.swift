@@ -170,10 +170,12 @@ extension NSScreen {
 }
 
 enum SystemSettingsLink {
-    case screenRecording, microphone
+    case screenRecording, microphone, camera
 
     var url: URL {
         switch self {
+        case .camera:
+            URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera")!
         case .screenRecording:
             URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!
         case .microphone:
@@ -182,6 +184,15 @@ enum SystemSettingsLink {
     }
 
     func open() { NSWorkspace.shared.open(url) }
+}
+
+/// Launch options used by the automated checks and design screenshots.
+enum LaunchFlags {
+    static let args = ProcessInfo.processInfo.arguments
+    /// Automated runs never turn on the real camera (that would ask for camera access).
+    static let isAutomated = ["--selftest", "--print-window-number", "--fake-recording", "--show-settings", "--merge-audio"]
+        .contains(where: args.contains)
+    static let fakeCamera = args.contains("--fake-camera")
 }
 
 /// Progress lines for the self-test (stderr); silent in normal use.

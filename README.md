@@ -1,6 +1,6 @@
 # EZ Capture
 
-Aplikasi Mac untuk merekam layar. Ada tiga cara merekam: seluruh layar (**Full Screen**), area pilihan (**Selected Area**), atau satu jendela (**Window**). Suara sistem dan mikrofon juga bisa ikut direkam.
+Aplikasi Mac untuk merekam layar. Ada tiga cara merekam: seluruh layar (**Full Screen**), area pilihan (**Selected Area**), atau satu jendela (**Window**). Suara sistem, mikrofon, dan kamera wajah juga bisa ikut direkam.
 
 ![EZ Capture](docs/screenshot.png)
 
@@ -10,6 +10,7 @@ Aplikasi Mac untuk merekam layar. Ada tiga cara merekam: seluruh layar (**Full S
 - **Selected Area**: layar meredup, lalu kamu menyeret kotak area yang mau direkam. Kotak bisa digeser. Tekan **Start Recording** atau Enter untuk mulai, Esc untuk batal. Selama merekam, area diberi garis putus-putus ungu.
 - **Window**: memilih satu jendela dari daftar yang ada gambar kecilnya. Jendela tetap terekam walaupun tertutup jendela lain.
 - **System audio** dan **Microphone**: kalau keduanya nyala, suaranya digabung jadi satu jalur supaya terdengar di semua pemutar video.
+- **Camera**: kamera wajah tampil sebagai kotak (atau bulatan) melayang di layar dan ikut terekam bersama layar dalam satu video. Kotaknya bisa digeser ke mana saja. Dari menu di baris Camera (atau klik kanan pada kotaknya) kamu bisa memilih kamera, bentuk (*Rounded box* atau *Circle*), ukuran (Small, Medium, Large), dan *Mirror*. Saat mulai merekam, kalau kotak kamera ada di luar bagian yang direkam, kotaknya otomatis dipindah ke pojok kanan bawah area, layar, atau jendela itu. Di mode **Window**, kotak kamera menempel pada jendela dan ikut berpindah kalau jendelanya digeser.
 - **Resolution**: *Original* memakai piksel asli layar. 4K, 1440p, 1080p, 720p, dan 480p memperbesar atau memperkecil video ke ukuran itu dengan bentuk tetap sama. Contoh: separuh layar dengan pilihan 4K menjadi 2160×2534. **Frame rate**: 15, 24, 30, 60 FPS.
 - **Kualitas**: video H.264 High (atau HEVC) dengan bitrate tinggi, sekitar 0,14 bit per piksel per frame (minimal 8 Mbps; separuh layar 4K sekitar 22 Mbps). Hasilnya tulisan tetap tajam.
 - **Save to**: Desktop, Documents, Downloads, Movies, atau folder lain lewat *Choose Folder…*.
@@ -24,6 +25,7 @@ File disimpan dengan nama seperti `EZ Capture 2026-12-23 at 14.30.12.mp4`.
 - macOS 15 (Sequoia) atau yang lebih baru.
 - Izin **Screen & System Audio Recording**. Saat pertama kali menekan Start Recording, macOS akan meminta izin ini. Buka System Settings › Privacy & Security › Screen & System Audio Recording, nyalakan **EZ Capture**, lalu buka ulang aplikasinya.
 - Izin **Microphone**, hanya kalau Microphone dinyalakan.
+- Izin **Camera**, hanya kalau Camera dinyalakan.
 
 ## Membangun aplikasi
 
@@ -54,6 +56,14 @@ Skrip ini memeriksa dua hal:
 - Posisi area: jendela uji berwarna magenta ditampilkan di tempat tertentu, lalu area itu direkam. Video hasilnya harus berwarna magenta.
 - Penggabungan suara: video berisi dua jalur suara harus jadi satu jalur, dan kedua nadanya tetap terdengar.
 
+```bash
+scripts/camera_test.sh
+```
+
+Skrip ini memakai kotak kamera uji berwarna hijau, bukan kamera asli, jadi tidak perlu izin kamera. Yang diperiksa:
+- Kotak kamera ada di video pada mode Full Screen, Selected Area, dan Window. Untuk Selected Area dan Window, kotak sengaja dimulai di luar area supaya terlihat apakah kotak dipindah ke dalam.
+- Mode Window dengan kamera: jendela uji berpindah di tengah rekaman, dan bagian yang direkam ikut berpindah. Saat jendela melompat, rekaman tertinggal sekitar 0,2 detik.
+
 ## Struktur kode
 
 | File | Isi |
@@ -62,6 +72,7 @@ Skrip ini memeriksa dua hal:
 | `Sources/EZCapture/Components.swift` | Kartu, sakelar ungu, dropdown, tombol rekam |
 | `Sources/EZCapture/RecorderController.swift` | Alur rekam: pilih target, hitung mundur, mulai, simpan |
 | `Sources/EZCapture/ScreenRecorder.swift` | ScreenCaptureKit + `AVAssetWriter` (bitrate tinggi), penggabung jalur suara |
+| `Sources/EZCapture/Camera.swift` | Kamera wajah: kotak/bulatan melayang, daftar kamera, bentuk, ukuran |
 | `Sources/EZCapture/Overlays.swift` | Pemilih area, garis area, hitung mundur, timer di menu bar |
 | `Sources/EZCapture/WindowPicker.swift` | Daftar jendela dengan gambar kecil |
 | `Sources/EZCapture/SettingsView.swift` | Halaman Settings |

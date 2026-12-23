@@ -30,6 +30,8 @@
 	<true/>
 	<key>NSHumanReadableCopyright</key>
 	<string>EZ Capture</string>
+	<key>NSCameraUsageDescription</key>
+	<string>EZ Capture shows your camera on screen when Camera is turned on, so you appear in the recording.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>EZ Capture records your microphone when Microphone is turned on.</string>
 	<key>NSPrincipalClass</key>

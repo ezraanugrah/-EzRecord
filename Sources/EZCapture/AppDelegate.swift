@@ -13,7 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSApp.appearance = NSAppearance(named: .darkAqua)
         buildMainMenu()
 
-        let size = NSSize(width: 578, height: 432)
+        let size = NSSize(width: 578, height: 489)
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
@@ -39,6 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let root = ContentView()
             .environmentObject(settings)
             .environmentObject(recorder)
+            .environmentObject(recorder.camera)
             .environmentObject(ui)
             .environment(\.colorScheme, .dark)
         let hosting = NSHostingView(rootView: root)
@@ -53,6 +54,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSApp.activate()
 
         handleLaunchArguments()
+        if LaunchFlags.fakeCamera {
+            recorder.camera.showTestBubble()
+        } else if !LaunchFlags.isAutomated {
+            recorder.camera.activate()
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -179,6 +185,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 outputFolder: value(after: "--out").map { URL(fileURLWithPath: $0, isDirectory: true) },
                 microphone: args.contains("--mic"),
                 resolution: value(after: "--resolution").flatMap(ResolutionOption.init(rawValue:)) ?? .original,
+                cameraTest: args.contains("--camera"),
+                windowPID: value(after: "--window-pid").flatMap(Int32.init),
                 resultPath: value(after: "--result")
             )
         }

@@ -18,39 +18,70 @@ enum RecorderError: LocalizedError {
     }
 }
 
+/// A window recorded together with the camera bubble: the recorded part of the screen follows it when it moves.
+struct WindowFollow {
+    let windowID: CGWindowID
+    /// The display's frame in global top-left points.
+    let displayFrame: CGRect
+    /// The window's frame in global top-left points when recording started.
+    let frame: CGRect
+}
+
 /// Builds the ScreenCaptureKit filter and configuration for a target.
 enum CapturePlanner {
-    static func make(target: CaptureTarget, options: CaptureOptions) async throws -> (SCContentFilter, SCStreamConfiguration) {
+    /// `include`: EZ Capture windows that must be in the video anyway (the camera bubble).
+    static func make(target: CaptureTarget, options: CaptureOptions, include: [CGWindowID] = [])
+        async throws -> (SCContentFilter, SCStreamConfiguration, WindowFollow?) {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         let myPID = ProcessInfo.processInfo.processIdentifier
-        // EZ Capture's own windows (this window, the area border, the menu bar timer) never appear in the video.
+        // EZ Capture's own windows (this window, the area border, the menu bar timer) never appear in the video,
+        // except the camera bubble.
         let ownApps = content.applications.filter { $0.processID == myPID }
+        let included = content.windows.filter { include.contains($0.windowID) }
         let config = SCStreamConfiguration()
         let filter: SCContentFilter
         let pointSize: CGSize
+        var follow: WindowFollow?
 
         switch target {
         case .display(let id):
             guard let display = content.displays.first(where: { $0.displayID == id }) ?? content.displays.first else {
                 throw RecorderError.noDisplay
             }
-            filter = SCContentFilter(display: display, excludingApplications: ownApps, exceptingWindows: [])
+            filter = SCContentFilter(display: display, excludingApplications: ownApps, exceptingWindows: included)
             pointSize = filter.contentRect.size
         case .area(let id, let rect, _):
             guard let display = content.displays.first(where: { $0.displayID == id }) ?? content.displays.first else {
                 throw RecorderError.noDisplay
             }
-            filter = SCContentFilter(display: display, excludingApplications: ownApps, exceptingWindows: [])
+            filter = SCContentFilter(display: display, excludingApplications: ownApps, exceptingWindows: included)
             config.sourceRect = rect
             pointSize = rect.size
         case .window(let id):
             guard let window = content.windows.first(where: { $0.windowID == id }) else {
                 throw RecorderError.windowGone
             }
-            filter = SCContentFilter(desktopIndependentWindow: window)
-            pointSize = filter.contentRect.size
-            config.scalesToFit = true
-            config.preservesAspectRatio = true
+            if included.isEmpty {
+                filter = SCContentFilter(desktopIndependentWindow: window)
+                pointSize = filter.contentRect.size
+                config.scalesToFit = true
+                config.preservesAspectRatio = true
+            } else {
+                // The window plus the camera bubble on top of it: record that part of the screen
+                // with only these windows in it.
+                let center = CGPoint(x: window.frame.midX, y: window.frame.midY)
+                guard let display = content.displays.first(where: { $0.frame.contains(center) })
+                        ?? content.displays.first(where: { $0.frame.intersects(window.frame) })
+                        ?? content.displays.first else {
+                    throw RecorderError.noDisplay
+                }
+                filter = SCContentFilter(display: display, including: [window] + included)
+                let local = window.frame.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
+                config.sourceRect = local
+                config.preservesAspectRatio = true
+                pointSize = local.size
+                follow = WindowFollow(windowID: id, displayFrame: display.frame, frame: window.frame)
+            }
         }
 
         let scale = CGFloat(max(filter.pointPixelScale, 1))
@@ -71,7 +102,7 @@ enum CapturePlanner {
         config.sampleRate = 48_000
         config.channelCount = 2
         config.captureMicrophone = options.microphone
-        return (filter, config)
+        return (filter, config, follow)
     }
 }
 
@@ -82,6 +113,7 @@ final class ScreenRecorder: NSObject, SCStreamDelegate, SCStreamOutput {
     private let queue = DispatchQueue(label: "ezcapture.capture", qos: .userInitiated)
     private let lock = NSLock()
     private var stream: SCStream?
+    private var configuration: SCStreamConfiguration?
     private var stoppingOnPurpose = false
     /// Only touched on `queue`.
     private var writer: MovieWriter?
@@ -109,6 +141,7 @@ final class ScreenRecorder: NSObject, SCStreamDelegate, SCStreamOutput {
         lock.withLock {
             stoppingOnPurpose = false
             self.stream = stream
+            self.configuration = configuration
         }
         Log.debug("encoder: \(configuration.width)x\(configuration.height) \(codec.rawValue) \(writer.videoBitRate / 1_000_000) Mbps")
         do {
@@ -125,13 +158,28 @@ final class ScreenRecorder: NSObject, SCStreamDelegate, SCStreamOutput {
     func stop() async throws {
         let stream = lock.withLock { () -> SCStream? in
             stoppingOnPurpose = true
-            defer { self.stream = nil }
+            defer {
+                self.stream = nil
+                self.configuration = nil
+            }
             return self.stream
         }
         if let stream {
             do { try await stream.stopCapture() } catch { Log.debug("stopCapture: \(error)") }
         }
         try await finishWriter()
+    }
+
+    /// Changes which part of the screen is recorded (used to follow a moving window).
+    func updateSourceRect(_ rect: CGRect) async {
+        let (stream, configuration) = lock.withLock { (self.stream, self.configuration) }
+        guard let stream, let configuration else { return }
+        configuration.sourceRect = rect
+        do {
+            try await stream.updateConfiguration(configuration)
+        } catch {
+            Log.debug("updateConfiguration: \(error)")
+        }
     }
 
     /// After an unexpected stop: close the file that was already being written.
