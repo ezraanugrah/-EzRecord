@@ -1,0 +1,8 @@
+.build/
+.swiftpm/
+EZ Capture.app/
+*.dmg
+*.zip
+selftest-output/
+.DS_Store
+selftest-output.txt
