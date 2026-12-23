@@ -58,4 +58,28 @@ high=$(ffmpeg -hide_banner -i "$OUT/two-tracks.mp4" -map 0:a:0 -af "bandpass=f=1
 echo "audio tracks: $before -> $after; $vcodec; $dur; video frames $frames; 440 Hz $low; 1000 Hz $high"
 if [ "$before" = 2 ] && [ "$after" = 1 ] && [ "${frames:-0}" -ge 85 ]; then echo "PASS audio mixing"; else echo "FAIL audio mixing"; failures=$((failures+1)); fi
 
+# 3. Loudness: a quiet sound next to a loud one stays in the video at its own level (both ways round),
+#    and two very loud sounds at once are turned down, not cut off (no crackle).
+mk() { # name musicAmplitude micAmplitude
+  ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc=size=320x240:rate=30:duration=3 \
+    -f lavfi -i "aevalsrc=${2}*sin(2*PI*440*t):s=48000:d=3" -f lavfi -i "aevalsrc=${3}*sin(2*PI*1000*t):s=48000:d=3" \
+    -map 0:v -map 1:a -map 2:a -c:v libx264 -preset ultrafast -c:a aac -b:a 192k -ar 48000 "$OUT/$1.mp4" -y
+}
+band() { ffmpeg -hide_banner -i "$1" -map 0:a:$2 -af "bandpass=f=$3:w=60,volumedetect" -f null - 2>&1 | grep -oE "max_volume: [-0-9.]+" | grep -oE "[-0-9.]+$"; }
+clipped() { ffmpeg -hide_banner -loglevel error -i "$1" -map 0:a:0 -f s16le -ac 1 - | python3 -c "
+import sys,array; a=array.array('h'); a.frombytes(sys.stdin.buffer.read()); print(sum(1 for x in a if abs(x)>=32700))"; }
+for c in "quietmusic 0.05 0.9" "quietmic 0.9 0.05" "bothloud 0.9 0.9"; do
+  set -- $c
+  mk $1 $2 $3
+  bm=$(band "$OUT/$1.mp4" 0 440); bv=$(band "$OUT/$1.mp4" 1 1000)
+  "$BIN" --merge-audio "$OUT/$1.mp4" >/dev/null 2>&1
+  am=$(band "$OUT/$1.mp4" 0 440); av=$(band "$OUT/$1.mp4" 0 1000); cl=$(clipped "$OUT/$1.mp4")
+  echo "$1: Mac sound $bm -> $am dB, microphone $bv -> $av dB, clipped samples $cl"
+  ok=$(python3 -c "
+bm,bv,am,av,cl=$bm,$bv,$am,$av,$cl
+if '$1'=='bothloud': print(cl==0 and abs(am-av)<1 and am>-9)
+else: print(cl==0 and abs(am-bm)<2 and abs(av-bv)<2)")
+  if [ "$ok" = True ]; then echo "PASS loudness $1"; else echo "FAIL loudness $1"; failures=$((failures+1)); fi
+done
+
 exit $failures

@@ -436,6 +436,8 @@ final class RecorderController: ObservableObject {
                 var options = settings.captureOptions()
                 options.revealWhenDone = false
                 options.hideWindowWhileRecording = false
+                // The checks need the Mac's sound on, whatever the user last chose.
+                options.systemAudio = !ProcessInfo.processInfo.arguments.contains("--no-system-audio")
                 options.microphone = microphone
                 if microphone {
                     let inputs = Microphones.list()

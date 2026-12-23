@@ -443,7 +443,8 @@ final class MovieWriter {
 
 /// The recording keeps system audio and the microphone as two separate audio tracks.
 /// Many players and websites only play the first one, so they are mixed into one track
-/// (the video is copied as it is, not re-encoded).
+/// (the video is copied as it is, not re-encoded). Each sound keeps its own loudness; when both are
+/// loud at the same moment, a limiter turns the sum down briefly instead of letting it crackle.
 enum AudioTrackMerger {
     static func mergeIfNeeded(_ url: URL, fileType: AVFileType) async -> URL {
         do {
@@ -485,8 +486,9 @@ enum AudioTrackMerger {
             AVFormatIDKey: kAudioFormatLinearPCM,
             AVSampleRateKey: 48_000,
             AVNumberOfChannelsKey: 2,
-            AVLinearPCMBitDepthKey: 16,
-            AVLinearPCMIsFloatKey: false,
+            // Float keeps the sum of two loud sounds intact (16-bit would cut it off) for the limiter.
+            AVLinearPCMBitDepthKey: 32,
+            AVLinearPCMIsFloatKey: true,
             AVLinearPCMIsBigEndianKey: false,
             AVLinearPCMIsNonInterleaved: false,
         ])
@@ -501,6 +503,7 @@ enum AudioTrackMerger {
         reader.add(mix)
         writer.add(audioInput)
         pairs.append((mix, audioInput))
+        let limiter = SoftLimiter(channels: 2)
 
         guard reader.startReading() else { throw reader.error ?? RecorderError.emptyFile }
         guard writer.startWriting() else { throw writer.error ?? RecorderError.emptyFile }
@@ -508,7 +511,8 @@ enum AudioTrackMerger {
 
         await withTaskGroup(of: Void.self) { group in
             for (index, pair) in pairs.enumerated() {
-                group.addTask { await pump(pair.0, into: pair.1, label: "ezcapture.merge.\(index)") }
+                let transform: ((CMSampleBuffer) -> CMSampleBuffer?)? = pair.0 === mix ? { limiter.apply(to: $0) } : nil
+                group.addTask { await pump(pair.0, into: pair.1, label: "ezcapture.merge.\(index)", transform: transform) }
             }
         }
 
@@ -521,14 +525,17 @@ enum AudioTrackMerger {
         _ = try FileManager.default.replaceItemAt(url, withItemAt: tempURL)
     }
 
-    private static func pump(_ output: AVAssetReaderOutput, into input: AVAssetWriterInput, label: String) async {
+    private static func pump(_ output: AVAssetReaderOutput, into input: AVAssetWriterInput, label: String,
+                             transform: ((CMSampleBuffer) -> CMSampleBuffer?)? = nil) async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             let queue = DispatchQueue(label: label)
             var done = false
             input.requestMediaDataWhenReady(on: queue) {
                 guard !done else { return }
                 while input.isReadyForMoreMediaData {
-                    guard let sample = output.copyNextSampleBuffer(), input.append(sample) else {
+                    guard let next = output.copyNextSampleBuffer(),
+                          let sample = transform.map({ $0(next) }) ?? next,
+                          input.append(sample) else {
                         input.markAsFinished()
                         done = true
                         continuation.resume()
@@ -537,5 +544,68 @@ enum AudioTrackMerger {
                 }
             }
         }
+    }
+}
+
+/// Keeps mixed audio below full scale: when the sum gets too loud the volume drops at once,
+/// then comes back up over about 0.2 s, so peaks are turned down instead of cut off (crackling).
+final class SoftLimiter: @unchecked Sendable {
+    private let channels: Int
+    private let ceiling: Float = 0.94
+    private let recovery: Float
+    private var gain: Float = 1
+
+    init(channels: Int, sampleRate: Double = 48_000, releaseSeconds: Double = 0.2) {
+        self.channels = channels
+        recovery = Float(1 - exp(-1 / (sampleRate * releaseSeconds)))
+    }
+
+    func process(_ samples: inout [Float]) {
+        var i = 0
+        while i + channels <= samples.count {
+            var peak: Float = 0
+            for c in 0..<channels where samples[i + c].isFinite { peak = max(peak, abs(samples[i + c])) }
+            gain += (1 - gain) * recovery
+            if peak * gain > ceiling { gain = ceiling / peak }
+            for c in 0..<channels {
+                samples[i + c] = samples[i + c].isFinite ? samples[i + c] * gain : 0
+            }
+            i += channels
+        }
+    }
+
+    /// A copy of an interleaved 32-bit float PCM buffer with the limiter applied.
+    func apply(to sample: CMSampleBuffer) -> CMSampleBuffer? {
+        guard let block = sample.dataBuffer, let format = sample.formatDescription,
+              let asbd = format.audioStreamBasicDescription,
+              asbd.mFormatFlags & kAudioFormatFlagIsFloat != 0, asbd.mBitsPerChannel == 32
+        else { return sample }
+        let length = CMBlockBufferGetDataLength(block)
+        guard length > 0 else { return sample }
+        var data = [Float](repeating: 0, count: length / 4)
+        let copied = data.withUnsafeMutableBytes { raw in
+            CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length, destination: raw.baseAddress!)
+        }
+        guard copied == kCMBlockBufferNoErr else { return sample }
+        process(&data)
+
+        var newBlock: CMBlockBuffer?
+        guard CMBlockBufferCreateWithMemoryBlock(allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: length,
+                                                 blockAllocator: kCFAllocatorDefault, customBlockSource: nil,
+                                                 offsetToData: 0, dataLength: length,
+                                                 flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &newBlock) == kCMBlockBufferNoErr,
+              let newBlock,
+              data.withUnsafeBytes({ raw in
+                  CMBlockBufferReplaceDataBytes(with: raw.baseAddress!, blockBuffer: newBlock,
+                                                offsetIntoDestination: 0, dataLength: length)
+              }) == kCMBlockBufferNoErr
+        else { return sample }
+        var out: CMSampleBuffer?
+        let status = CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+            allocator: kCFAllocatorDefault, dataBuffer: newBlock, formatDescription: format,
+            sampleCount: CMSampleBufferGetNumSamples(sample),
+            presentationTimeStamp: sample.presentationTimeStamp,
+            packetDescriptions: nil, sampleBufferOut: &out)
+        return status == noErr ? out : sample
     }
 }

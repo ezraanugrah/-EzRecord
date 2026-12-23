@@ -9,7 +9,7 @@ Aplikasi Mac untuk merekam layar. Ada tiga cara merekam: seluruh layar (**Full S
 - **Full Screen**: merekam satu layar penuh. Jendela EZ Capture sendiri tidak ikut terekam.
 - **Selected Area**: layar meredup, lalu kamu menyeret kotak area yang mau direkam. Kotak bisa digeser. Tekan **Start Recording** atau Enter untuk mulai, Esc untuk batal. Selama merekam, area diberi garis putus-putus ungu.
 - **Window**: memilih satu jendela dari daftar yang ada gambar kecilnya. Jendela tetap terekam walaupun tertutup jendela lain.
-- **System audio** (suara dari Mac: musik, video, panggilan) dan **Microphone** (suara dari luar: suaramu dan suara ruangan). Kalau keduanya nyala, suaranya digabung jadi satu jalur supaya terdengar di semua pemutar video.
+- **System audio** (suara dari Mac: musik, video, panggilan) dan **Microphone** (suara dari luar: suaramu dan suara ruangan). Kalau keduanya nyala, suaranya digabung jadi satu jalur supaya terdengar di semua pemutar video. Masing-masing tetap sekeras aslinya: musik yang pelan tetap pelan dan tidak hilang walaupun suara luar keras, begitu juga sebaliknya. Kalau keduanya sangat keras pada saat yang sama, volumenya diturunkan sebentar dengan halus supaya suaranya tidak pecah.
 - **Pilih mikrofon**: klik tulisan *Microphone ▾*. Nama mikrofon yang dipakai tampil di bawahnya. Defaultnya mikrofon bawaan MacBook, bukan earbuds Bluetooth, karena mikrofon Bluetooth merekam dengan kualitas telepon dan membuat suara earbuds memburuk selama merekam. Earbuds tetap bisa dipilih dari menu.
 - **Cek suara**: selama merekam, di bawah tombol ada dua indikator yang bergerak mengikuti suara Mac dan mikrofon. Setelah tersimpan, ada keterangan suara apa saja yang masuk ke video (misalnya *Sound: Mac + mic*), atau peringatan *Mic was silent* kalau mikrofon nyala tapi tidak menangkap suara.
 - **Camera**: kamera wajah tampil sebagai kotak (atau bulatan) melayang di layar dan ikut terekam bersama layar dalam satu video. Kotaknya bisa digeser ke mana saja. Dari menu di baris Camera (atau klik kanan pada kotaknya) kamu bisa memilih kamera, bentuk (*Rounded box* atau *Circle*), ukuran (Small, Medium, Large), dan *Mirror*. Saat mulai merekam, kalau kotak kamera ada di luar bagian yang direkam, kotaknya otomatis dipindah ke pojok kanan bawah area, layar, atau jendela itu. Di mode **Window**, kotak kamera menempel pada jendela dan ikut berpindah kalau jendelanya digeser.
@@ -57,6 +57,7 @@ scripts/area_and_merge_test.sh
 Skrip ini memeriksa dua hal:
 - Posisi area: jendela uji berwarna magenta ditampilkan di tempat tertentu, lalu area itu direkam. Video hasilnya harus berwarna magenta.
 - Penggabungan suara: video berisi dua jalur suara harus jadi satu jalur, dan kedua nadanya tetap terdengar.
+- Keras-pelan: suara Mac pelan dengan mikrofon keras (dan sebaliknya) harus tetap pada kerasnya masing-masing. Kalau keduanya sangat keras, tidak boleh ada bagian yang pecah.
 
 ```bash
 scripts/camera_test.sh
